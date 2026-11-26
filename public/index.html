@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suntik Sosmed</title>
+<style>
+:root{--bg:#07302f;--card:#0d4443;--line:#176462;--ink:#eafffb;--mute:#8fc7c0;--ac:#00f5d4;--acink:#032624;--bad:#ff8a7a}
+*{box-sizing:border-box;margin:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);padding:16px;max-width:520px;margin:auto;line-height:1.5}
+h1{font-size:24px;font-weight:800}
+.sub{color:var(--mute);font-size:14px;margin:2px 0 16px}
+.tabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px}
+.tab{flex:0 0 auto;padding:9px 16px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--ink);font-size:14px;font-weight:600}
+.tab[aria-pressed=true]{background:var(--ac);color:var(--acink);border-color:var(--ac)}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:14px}
+label{display:block;font-size:13px;color:var(--mute);margin:12px 0 5px}
+label:first-child{margin-top:0}
+select,input{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:16px}
+select:focus,input:focus,.tab:focus-visible,button:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.hint{font-size:12px;color:var(--mute);margin-top:5px}
+.err{color:var(--bad)}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.total{font-size:26px;font-weight:800;color:var(--ac)}
+.btn{display:block;width:100%;margin-top:14px;padding:14px;border:0;border-radius:12px;background:var(--ac);color:var(--acink);font-size:16px;font-weight:800;text-align:center;text-decoration:none}
+.btn:disabled{opacity:.4}
+.btn.alt{background:transparent;color:var(--ink);border:1px solid var(--line);font-weight:600;padding:10px;margin-top:8px}
+.qr{background:#fff;border-radius:12px;padding:10px;width:240px;height:240px;margin:12px auto}
+.qr img{width:100%;height:100%;display:block}
+.center{text-align:center}
+.big{font-size:20px;font-weight:800}
+.ok{color:var(--ac)}
+code{background:var(--bg);padding:2px 6px;border-radius:6px;font-size:13px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>Suntik Sosmed</h1>
+<p class="sub">Pilih layanan, bayar pakai QRIS, pesanan langsung tercatat.</p>
+
+<section id="formView">
+  <div class="tabs" id="tabs" role="group" aria-label="Platform"></div>
+  <div class="box">
+    <label for="svc">Layanan</label>
+    <select id="svc"></select>
+    <div class="hint" id="svcInfo"></div>
+    <label for="link">Link akun / postingan</label>
+    <input id="link" type="url" inputmode="url" placeholder="https://" autocomplete="off">
+    <div class="hint err" id="linkErr"></div>
+    <label for="qty">Jumlah</label>
+    <input id="qty" type="number" inputmode="numeric">
+    <div class="hint" id="qtyInfo"></div>
+  </div>
+  <div class="box">
+    <div class="row"><span>Total bayar</span><span class="total" id="total">Rp0</span></div>
+    <button class="btn" id="order" disabled>Bayar dengan QRIS</button>
+    <div class="hint err" id="orderErr"></div>
+  </div>
+</section>
+
+<section id="payView" hidden>
+  <div class="box center">
+    <div class="hint">Scan dengan GoPay, DANA, OVO, ShopeePay, atau m-banking</div>
+    <div class="qr"><img id="qrImg" alt="Kode QRIS pembayaran"></div>
+    <div class="big" id="payAmt"></div>
+    <div class="hint">Berlaku <b id="count">15:00</b> · Kode pesanan <code id="oid"></code></div>
+    <div class="hint" id="waiting">Menunggu pembayaran… halaman ini otomatis berubah setelah dibayar.</div>
+    <button class="btn alt" id="cancel">Batalkan</button>
+  </div>
+</section>
+
+<section id="doneView" hidden>
+  <div class="box center">
+    <div class="big ok" id="doneTitle">Pembayaran berhasil</div>
+    <p class="hint" id="doneMsg" style="margin-top:6px"></p>
+    <a class="btn" id="wa" target="_blank" rel="noopener">Kirim kode pesanan ke admin</a>
+    <button class="btn alt" id="again">Buat pesanan baru</button>
+  </div>
+</section>
+
+<script>
+// Kosongkan jika halaman dibuka dari server yang sama.
+// Jika dijadikan APK, isi dengan alamat backend, contoh: "https://namaapp.onrender.com"
+const API = "";
+
+const $ = id => document.getElementById(id);
+const rp = n => "Rp" + Math.round(n).toLocaleString("id-ID");
+let SERVICES = {}, WA = "", plat = "", cur = null, timer = null, poller = null;
+
+const show = v => ["formView","payView","doneView"].forEach(x => $(x).hidden = x !== v);
+const stop = () => { clearInterval(timer); clearInterval(poller); };
+
+async function init() {
+  try {
+    const r = await (await fetch(API + "/api/services")).json();
+    SERVICES = r.services; WA = r.wa; plat = Object.keys(SERVICES)[0];
+    drawTabs(); drawSvc();
+  } catch (e) { $("orderErr").textContent = "Tidak bisa terhubung ke server."; }
+}
+function drawTabs() {
+  $("tabs").innerHTML = "";
+  Object.keys(SERVICES).forEach(k => {
+    const b = document.createElement("button");
+    b.className = "tab"; b.textContent = k; b.setAttribute("aria-pressed", k === plat);
+    b.onclick = () => { plat = k; drawTabs(); drawSvc(); };
+    $("tabs").appendChild(b);
+  });
+}
+const svc = () => SERVICES[plat][$("svc").selectedIndex] || SERVICES[plat][0];
+function drawSvc() {
+  $("svc").innerHTML = SERVICES[plat].map((s, i) => `<option value="${i}">${s.n} — ${rp(s.p)}/1000</option>`).join("");
+  $("qty").value = svc().min; update();
+}
+function validLink(v) { try { const u = new URL(v); return /^https?:$/.test(u.protocol); } catch (e) { return false; } }
+function update() {
+  const s = svc(), q = parseInt($("qty").value, 10), l = $("link").value.trim();
+  $("svcInfo").textContent = s.d;
+  $("qtyInfo").textContent = `Minimal ${s.min.toLocaleString("id-ID")}, maksimal ${s.max.toLocaleString("id-ID")}`;
+  const okQ = q >= s.min && q <= s.max, okL = validLink(l);
+  $("linkErr").textContent = l && !okL ? "Link harus diawali https://" : "";
+  $("qtyInfo").classList.toggle("err", !!$("qty").value && !okQ);
+  $("total").textContent = okQ ? rp(q / 1000 * s.p) : "Rp0";
+  $("order").disabled = !(okQ && okL);
+}
+$("svc").onchange = () => { $("qty").value = svc().min; update(); };
+$("link").oninput = update; $("qty").oninput = update;
+
+$("order").onclick = async () => {
+  $("order").disabled = true; $("orderErr").textContent = "";
+  try {
+    const r = await fetch(API + "/api/order", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platform: plat, index: $("svc").selectedIndex, link: $("link").value.trim(), qty: $("qty").value })
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Gagal membuat pesanan");
+    cur = d; startPay();
+  } catch (e) { $("orderErr").textContent = e.message; update(); }
+};
+
+function startPay() {
+  $("qrImg").src = cur.qr_url; $("payAmt").textContent = rp(cur.amount); $("oid").textContent = cur.id;
+  show("payView");
+  let left = cur.expires_in;
+  const tick = () => {
+    const m = String(Math.floor(left / 60)).padStart(2, "0"), s = String(left % 60).padStart(2, "0");
+    $("count").textContent = m + ":" + s;
+    if (left-- <= 0) { stop(); finish(false, "QRIS kedaluwarsa. Silakan buat pesanan baru."); }
+  };
+  tick(); timer = setInterval(tick, 1000);
+  poller = setInterval(async () => {
+    try {
+      const d = await (await fetch(API + "/api/status?id=" + encodeURIComponent(cur.id))).json();
+      if (d.status === "paid") { stop(); finish(true); }
+      else if (d.status === "failed") { stop(); finish(false, "Pembayaran gagal atau dibatalkan."); }
+    } catch (e) {}
+  }, 4000);
+}
+function finish(ok, msg) {
+  $("doneTitle").textContent = ok ? "Pembayaran berhasil" : "Pesanan tidak selesai";
+  $("doneTitle").className = "big " + (ok ? "ok" : "err");
+  $("doneMsg").textContent = ok ? "Pesanan kamu sudah tercatat dan segera diproses. Simpan kode pesanan: " + cur.id : msg;
+  $("wa").hidden = !ok;
+  if (ok) $("wa").href = "https://wa.me/" + WA + "?text=" + encodeURIComponent("Halo, saya sudah bayar. Kode pesanan: " + cur.id);
+  show("doneView");
+}
+$("cancel").onclick = () => { stop(); show("formView"); update(); };
+$("again").onclick = () => { show("formView"); update(); };
+init();
+</script>
+</body>
+</html>
